@@ -1,0 +1,652 @@
+Code · JSON
+
+{
+"name": "WhatsApp Real Estate Lead Gen Agent - Dubai",
+"nodes": [
+{
+"parameters": {
+"httpMethod": "POST",
+"path": "whatsapp-webhook",
+"responseMode": "responseNode",
+"options": {}
+},
+"id": "node_001",
+"name": "WhatsApp Webhook Trigger",
+"type": "n8n-nodes-base.webhook",
+"typeVersion": 1.1,
+"position": [
+240,
+400
+],
+"webhookId": "whatsapp-inbound-001"
+},
+{
+"parameters": {
+"jsCode": "const body = $input.first().json.body || $input.first().json;\n\n// Support both Cloud API and Business API formats\nconst entry = body?.entry?.[0];\nconst change = entry?.changes?.[0];\nconst value = change?.value;\nconst message = value?.messages?.[0];\nconst contact = value?.contacts?.[0];\n\nif (!message) {\n  return [{ json: { skip: true } }];\n}\n\nconst from = message.from;\nconst messageText = message?.text?.body || message?.interactive?.button_reply?.title || '';\nconst messageId = message.id;\nconst timestamp = message.timestamp;\nconst contactName = contact?.profile?.name || 'Unknown';\nconst phoneNumberId = value?.metadata?.phone_number_id;\n\nreturn [{\n  json: {\n    from,\n    messageText,\n    messageId,\n    timestamp,\n    contactName,\n    phoneNumberId,\n    skip: false\n  }\n}];"
+},
+"id": "node_002",
+"name": "Parse WhatsApp Message",
+"type": "n8n-nodes-base.code",
+"typeVersion": 2,
+"position": [
+460,
+400
+]
+},
+{
+"parameters": {
+"conditions": {
+"options": {
+"caseSensitive": true,
+"leftValue": "",
+"typeValidation": "strict"
+},
+"conditions": [
+{
+"id": "cond_skip",
+"leftValue": "={{ $json.skip }}",
+"rightValue": true,
+"operator": {
+"type": "boolean",
+"operation": "equals"
+}
+}
+],
+"combinator": "and"
+},
+"options": {}
+},
+"id": "node_003",
+"name": "Is Valid Message?",
+"type": "n8n-nodes-base.if",
+"typeVersion": 2,
+"position": [
+680,
+400
+]
+},
+{
+"parameters": {
+"respondWith": "text",
+"responseBody": "OK",
+"options": {}
+},
+"id": "node_004",
+"name": "Ignore Non-Message Events",
+"type": "n8n-nodes-base.respondToWebhook",
+"typeVersion": 1,
+"position": [
+900,
+280
+]
+},
+{
+"parameters": {
+"operation": "executeQuery",
+"query": "CREATE TABLE IF NOT EXISTS whatsapp_conversation_memory_dubai (\n  session_id VARCHAR(50) PRIMARY KEY,\n  phone VARCHAR(20),\n  contact_name VARCHAR(100),\n  messages JSONB DEFAULT '[]'::jsonb,\n  lead_data JSONB DEFAULT '{}'::jsonb,\n  qualification_status VARCHAR(20) DEFAULT 'new',\n  created_at TIMESTAMP DEFAULT NOW(),\n  updated_at TIMESTAMP DEFAULT NOW()\n);\n\nINSERT INTO whatsapp_conversation_memory_dubai (session_id, phone, contact_name, messages, lead_data)\nVALUES (\n  '{{ $json.from }}',\n  '{{ $json.from }}',\n  '{{ $json.contactName }}',\n  '[]'::jsonb,\n  '{}'::jsonb\n)\nON CONFLICT (session_id) DO NOTHING;\n\nSELECT * FROM whatsapp_conversation_memory_dubai WHERE session_id = '{{ $json.from }}';"
+},
+"id": "node_005",
+"name": "Load Conversation Memory",
+"type": "n8n-nodes-base.postgres",
+"typeVersion": 2.4,
+"position": [
+900,
+520
+],
+"credentials": {
+"postgres": {
+"id": "POSTGRES_CREDENTIAL_ID",
+"name": "Postgres Account"
+}
+}
+},
+{
+"parameters": {
+"jsCode": "const memoryRow = $input.first().json;\nconst parsedNode = $('Parse WhatsApp Message').first().json;\n\nconst existingMessages = memoryRow.messages || [];\nconst leadData = memoryRow.lead_data || {};\nconst qualificationStatus = memoryRow.qualification_status || 'new';\n\n// Build conversation history for the AI\nconst conversationHistory = existingMessages.map(m => ({\n  role: m.role,\n  content: m.content\n}));\n\n// Add the new user message\nconversationHistory.push({\n  role: 'user',\n  content: parsedNode.messageText\n});\n\nreturn [{\n  json: {\n    from: parsedNode.from,\n    contactName: parsedNode.contactName,\n    phoneNumberId: parsedNode.phoneNumberId,\n    messageText: parsedNode.messageText,\n    conversationHistory: JSON.stringify(conversationHistory),\n    leadData: JSON.stringify(leadData),\n    qualificationStatus,\n    existingMessages: JSON.stringify(existingMessages)\n  }\n}];"
+},
+"id": "node_006",
+"name": "Prepare Memory Context",
+"type": "n8n-nodes-base.code",
+"typeVersion": 2,
+"position": [
+1120,
+520
+]
+},
+{
+"parameters": {
+"model": "gpt-4o",
+"messages": {
+"values": [
+{
+"role": "system",
+"content": "=PASTE YOUR DUBAI SYSTEM PROMPT HERE\n\n---\nCURRENT LEAD DATA COLLECTED SO FAR:\n{{ $json.leadData }}\n\nQUALIFICATION STATUS: {{ $json.qualificationStatus }}\n\nAfter your conversational reply, on a NEW LINE, output a JSON block wrapped in <lead_update> tags with the following structure (only include fields that were mentioned in this message):\n<lead_update>\n{\n  \"budget_aed\": \"<value or null>\",\n  \"location\": \"<Dubai area or null>\",\n  \"timeline\": \"<immediate|3-6months|exploring|null>\",\n  \"purpose\": \"<self-use|investment|null>\",\n  \"buyer_type\": \"<resident|overseas|null>\",\n  \"property_type\": \"<off-plan|ready|null>\",\n  \"qualification_status\": \"<new|in_progress|qualified|nurture>\",\n  \"flag_legal\": <true|false>\n}\n</lead_update>\n\nRULES FOR qualification_status:\n- 'qualified' = budget is confirmed AND timeline is 'immediate' or under 3 months\n- 'nurture' = timeline is 3-6 months or exploring\n- 'in_progress' = still collecting info\n- 'new' = just started"
+},
+{
+"role": "user",
+"content": "={{ $json.conversationHistory }}"
+}
+]
+},
+"options": {
+"temperature": 0.7,
+"maxTokens": 1000
+}
+},
+"id": "node_007",
+"name": "AI Agent (GPT-4o)",
+"type": "@n8n/n8n-nodes-langchain.openAi",
+"typeVersion": 1.4,
+"position": [
+1340,
+520
+],
+"credentials": {
+"openAiApi": {
+"id": "OPENAI_CREDENTIAL_ID",
+"name": "OpenAI Account"
+}
+}
+},
+{
+"parameters": {
+"jsCode": "const aiResponse = $input.first().json.message?.content || $input.first().json.choices?.[0]?.message?.content || '';\nconst contextNode = $('Prepare Memory Context').first().json;\n\n// Extract conversational reply and lead_update JSON\nconst leadUpdateMatch = aiResponse.match(/<lead_update>([\\s\\S]*?)<\\/lead_update>/);\nlet leadUpdate = {};\nlet conversationalReply = aiResponse;\n\nif (leadUpdateMatch) {\n  try {\n    leadUpdate = JSON.parse(leadUpdateMatch[1].trim());\n  } catch(e) {\n    leadUpdate = {};\n  }\n  // Remove the <lead_update> block from the reply sent to user\n  conversationalReply = aiResponse.replace(/<lead_update>[\\s\\S]*?<\\/lead_update>/, '').trim();\n}\n\n// Merge with existing lead data\nconst existingLeadData = JSON.parse(contextNode.leadData || '{}');\nconst updatedLeadData = { ...existingLeadData };\n\nif (leadUpdate.budget) updatedLeadData.budget = leadUpdate.budget;\nif (leadUpdate.location) updatedLeadData.location = leadUpdate.location;\nif (leadUpdate.timeline) updatedLeadData.timeline = leadUpdate.timeline;\nif (leadUpdate.purpose) updatedLeadData.purpose = leadUpdate.purpose;\nif (leadUpdate.flag_legal) updatedLeadData.flag_legal = leadUpdate.flag_legal;\n\nconst qualificationStatus = leadUpdate.qualification_status || contextNode.qualificationStatus || 'new';\n\n// Build updated message history\nconst existingMessages = JSON.parse(contextNode.existingMessages || '[]');\nexistingMessages.push({ role: 'user', content: contextNode.messageText });\nexistingMessages.push({ role: 'assistant', content: conversationalReply });\n\n// Keep last 20 messages only (rolling window)\nconst trimmedMessages = existingMessages.slice(-20);\n\nreturn [{\n  json: {\n    from: contextNode.from,\n    contactName: contextNode.contactName,\n    phoneNumberId: contextNode.phoneNumberId,\n    conversationalReply,\n    updatedLeadData: JSON.stringify(updatedLeadData),\n    updatedMessages: JSON.stringify(trimmedMessages),\n    qualificationStatus,\n    flagLegal: leadUpdate.flag_legal || false,\n    budget: updatedLeadData.budget || null,\n    timeline: updatedLeadData.timeline || null\n  }\n}];"
+},
+"id": "node_008",
+"name": "Parse AI Response",
+"type": "n8n-nodes-base.code",
+"typeVersion": 2,
+"position": [
+1560,
+520
+]
+},
+{
+"parameters": {
+"operation": "executeQuery",
+"query": "UPDATE whatsapp_conversation_memory_dubai\nSET\n  messages = '{{ $json.updatedMessages }}'::jsonb,\n  lead_data = '{{ $json.updatedLeadData }}'::jsonb,\n  qualification_status = '{{ $json.qualificationStatus }}',\n  updated_at = NOW()\nWHERE session_id = '{{ $json.from }}';"
+},
+"id": "node_009",
+"name": "Save Memory to Postgres",
+"type": "n8n-nodes-base.postgres",
+"typeVersion": 2.4,
+"position": [
+1780,
+520
+],
+"credentials": {
+"postgres": {
+"id": "POSTGRES_CREDENTIAL_ID",
+"name": "Postgres Account"
+}
+}
+},
+{
+"parameters": {
+"conditions": {
+"options": {
+"caseSensitive": true,
+"leftValue": "",
+"typeValidation": "strict"
+},
+"conditions": [
+{
+"id": "cond_qualified",
+"leftValue": "={{ $json.qualificationStatus }}",
+"rightValue": "qualified",
+"operator": {
+"type": "string",
+"operation": "equals"
+}
+}
+],
+"combinator": "and"
+},
+"options": {}
+},
+"id": "node_010",
+"name": "Is Lead Qualified?",
+"type": "n8n-nodes-base.if",
+"typeVersion": 2,
+"position": [
+2000,
+520
+]
+},
+{
+"parameters": {
+"authentication": "oAuth2",
+"resource": "event",
+"operation": "create",
+"calendarId": "primary",
+"summary": "=Site Visit - {{ $('Parse AI Response').first().json.contactName }} ({{ $('Parse AI Response').first().json.from }})",
+"start": "={{ DateTime.now().plus({ days: 2 }).startOf('day').plus({ hours: 10 }).toISO() }}",
+"end": "={{ DateTime.now().plus({ days: 2 }).startOf('day').plus({ hours: 11 }).toISO() }}",
+"additionalFields": {
+"description": "=Lead Details:\nName: {{ $('Parse AI Response').first().json.contactName }}\nPhone: {{ $('Parse AI Response').first().json.from }}\nBudget: {{ $('Parse AI Response').first().json.budget }}\nTimeline: {{ $('Parse AI Response').first().json.timeline }}\nLead Data: {{ $('Parse AI Response').first().json.updatedLeadData }}",
+"location": "Dubai, UAE"
+}
+},
+"id": "node_011",
+"name": "Book Site Visit on Google Calendar",
+"type": "n8n-nodes-base.googleCalendar",
+"typeVersion": 1.3,
+"position": [
+2220,
+380
+],
+"credentials": {
+"googleCalendarOAuth2Api": {
+"id": "GOOGLE_CALENDAR_CREDENTIAL_ID",
+"name": "Google Calendar Account"
+}
+}
+},
+{
+"parameters": {
+"method": "POST",
+"url": "=https://graph.facebook.com/v19.0/{{ $('Parse AI Response').first().json.phoneNumberId }}/messages",
+"authentication": "genericCredentialType",
+"genericAuthType": "httpHeaderAuth",
+"sendHeaders": true,
+"headerParameters": {
+"parameters": [
+{
+"name": "Content-Type",
+"value": "application/json"
+}
+]
+},
+"sendBody": true,
+"contentType": "json",
+"body": {
+"messaging_product": "whatsapp",
+"to": "={{ $('Parse AI Response').first().json.from }}",
+"type": "text",
+"text": {
+"body": "={{ $('Parse AI Response').first().json.conversationalReply }}"
+}
+},
+"options": {}
+},
+"id": "node_012",
+"name": "Reply to Lead on WhatsApp",
+"type": "n8n-nodes-base.httpRequest",
+"typeVersion": 4.2,
+"position": [
+2220,
+520
+],
+"credentials": {
+"httpHeaderAuth": {
+"id": "WHATSAPP_TOKEN_CREDENTIAL_ID",
+"name": "WhatsApp Bearer Token"
+}
+}
+},
+{
+"parameters": {
+"method": "POST",
+"url": "=https://graph.facebook.com/v19.0/{{ $('Parse AI Response').first().json.phoneNumberId }}/messages",
+"authentication": "genericCredentialType",
+"genericAuthType": "httpHeaderAuth",
+"sendHeaders": true,
+"headerParameters": {
+"parameters": [
+{
+"name": "Content-Type",
+"value": "application/json"
+}
+]
+},
+"sendBody": true,
+"contentType": "json",
+"body": {
+"messaging_product": "whatsapp",
+"to": "BROKER_WHATSAPP_NUMBER",
+"type": "text",
+"text": {
+"body": "=\ud83d\udd25 *QUALIFIED LEAD ALERT*\n\n\ud83d\udc64 Name: {{ $('Parse AI Response').first().json.contactName }}\n\ud83d\udcf1 Phone: +{{ $('Parse AI Response').first().json.from }}\n\ud83d\udcb0 Budget (AED): {{ $('Parse AI Response').first().json.budget }}\n\u23f0 Timeline: {{ $('Parse AI Response').first().json.timeline }}\n\ud83d\udccb Full Data: {{ $('Parse AI Response').first().json.updatedLeadData }}\n\n\u2705 Site visit placeholder booked on Google Calendar.\nPlease confirm a slot with the lead!"
+}
+},
+"options": {}
+},
+"id": "node_013",
+"name": "Notify Broker on WhatsApp",
+"type": "n8n-nodes-base.httpRequest",
+"typeVersion": 4.2,
+"position": [
+2440,
+380
+],
+"credentials": {
+"httpHeaderAuth": {
+"id": "WHATSAPP_TOKEN_CREDENTIAL_ID",
+"name": "WhatsApp Bearer Token"
+}
+}
+},
+{
+"parameters": {
+"operation": "executeQuery",
+"query": "UPDATE whatsapp_conversation_memory_dubai\nSET\n  lead_data = lead_data || '{\"crm_tag\": \"nurture\", \"tagged_at\": \"{{ DateTime.now().toISO() }}\"}'::jsonb,\n  qualification_status = 'nurture'\nWHERE session_id = '{{ $('Parse AI Response').first().json.from }}';"
+},
+"id": "node_014",
+"name": "Tag as Nurture in DB",
+"type": "n8n-nodes-base.postgres",
+"typeVersion": 2.4,
+"position": [
+2220,
+680
+],
+"credentials": {
+"postgres": {
+"id": "POSTGRES_CREDENTIAL_ID",
+"name": "Postgres Account"
+}
+}
+},
+{
+"parameters": {
+"conditions": {
+"options": {
+"caseSensitive": false,
+"leftValue": "",
+"typeValidation": "strict"
+},
+"conditions": [
+{
+"id": "cond_legal",
+"leftValue": "={{ $('Parse AI Response').first().json.flagLegal }}",
+"rightValue": true,
+"operator": {
+"type": "boolean",
+"operation": "equals"
+}
+}
+],
+"combinator": "and"
+},
+"options": {}
+},
+"id": "node_015",
+"name": "Legal Query Flagged?",
+"type": "n8n-nodes-base.if",
+"typeVersion": 2,
+"position": [
+2440,
+580
+]
+},
+{
+"parameters": {
+"method": "POST",
+"url": "=https://graph.facebook.com/v19.0/{{ $('Parse AI Response').first().json.phoneNumberId }}/messages",
+"authentication": "genericCredentialType",
+"genericAuthType": "httpHeaderAuth",
+"sendHeaders": true,
+"headerParameters": {
+"parameters": [
+{
+"name": "Content-Type",
+"value": "application/json"
+}
+]
+},
+"sendBody": true,
+"contentType": "json",
+"body": {
+"messaging_product": "whatsapp",
+"to": "BROKER_WHATSAPP_NUMBER",
+"type": "text",
+"text": {
+"body": "=\u26a0\ufe0f *LEGAL QUERY ALERT \u2014 Human Review Needed*\n\n\ud83d\udc64 Name: {{ $('Parse AI Response').first().json.contactName }}\n\ud83d\udcf1 Phone: +{{ $('Parse AI Response').first().json.from }}\n\nThis lead has asked a RERA / DLD / Oqood / legal related question. Please follow up directly with accurate information."
+}
+},
+"options": {}
+},
+"id": "node_016",
+"name": "Alert Broker - Legal Query",
+"type": "n8n-nodes-base.httpRequest",
+"typeVersion": 4.2,
+"position": [
+2660,
+480
+],
+"credentials": {
+"httpHeaderAuth": {
+"id": "WHATSAPP_TOKEN_CREDENTIAL_ID",
+"name": "WhatsApp Bearer Token"
+}
+}
+},
+{
+"parameters": {
+"respondWith": "text",
+"responseBody": "OK",
+"options": {}
+},
+"id": "node_017",
+"name": "Webhook ACK Response",
+"type": "n8n-nodes-base.respondToWebhook",
+"typeVersion": 1,
+"position": [
+2880,
+520
+]
+}
+],
+"connections": {
+"WhatsApp Webhook Trigger": {
+"main": [
+[
+{
+"node": "Parse WhatsApp Message",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Parse WhatsApp Message": {
+"main": [
+[
+{
+"node": "Is Valid Message?",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Is Valid Message?": {
+"main": [
+[
+{
+"node": "Ignore Non-Message Events",
+"type": "main",
+"index": 0
+}
+],
+[
+{
+"node": "Load Conversation Memory",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Load Conversation Memory": {
+"main": [
+[
+{
+"node": "Prepare Memory Context",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Prepare Memory Context": {
+"main": [
+[
+{
+"node": "AI Agent (GPT-4o)",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"AI Agent (GPT-4o)": {
+"main": [
+[
+{
+"node": "Parse AI Response",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Parse AI Response": {
+"main": [
+[
+{
+"node": "Save Memory to Postgres",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Save Memory to Postgres": {
+"main": [
+[
+{
+"node": "Is Lead Qualified?",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Is Lead Qualified?": {
+"main": [
+[
+{
+"node": "Book Site Visit on Google Calendar",
+"type": "main",
+"index": 0
+}
+],
+[
+{
+"node": "Tag as Nurture in DB",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Book Site Visit on Google Calendar": {
+"main": [
+[
+{
+"node": "Reply to Lead on WhatsApp",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Reply to Lead on WhatsApp": {
+"main": [
+[
+{
+"node": "Notify Broker on WhatsApp",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Notify Broker on WhatsApp": {
+"main": [
+[
+{
+"node": "Webhook ACK Response",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Tag as Nurture in DB": {
+"main": [
+[
+{
+"node": "Legal Query Flagged?",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Legal Query Flagged?": {
+"main": [
+[
+{
+"node": "Alert Broker - Legal Query",
+"type": "main",
+"index": 0
+}
+],
+[
+{
+"node": "Webhook ACK Response",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Alert Broker - Legal Query": {
+"main": [
+[
+{
+"node": "Webhook ACK Response",
+"type": "main",
+"index": 0
+}
+]
+]
+}
+},
+"pinData": {},
+"settings": {
+"executionOrder": "v1",
+"saveManualExecutions": true,
+"callerPolicy": "workflowsFromSameOwner",
+"errorWorkflow": ""
+},
+"staticData": null,
+"tags": [
+{
+"createdAt": "2024-01-01T00:00:00.000Z",
+"updatedAt": "2024-01-01T00:00:00.000Z",
+"id": "tag_001",
+"name": "real-estate-dubai"
+},
+{
+"createdAt": "2024-01-01T00:00:00.000Z",
+"updatedAt": "2024-01-01T00:00:00.000Z",
+"id": "tag_002",
+"name": "whatsapp-agent"
+}
+],
+"triggerCount": 0,
+"updatedAt": "2024-01-01T00:00:00.000Z",
+"versionId": "v1.0.0"
+}
